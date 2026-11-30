@@ -9,7 +9,13 @@ import threading
 from dotenv import load_dotenv
 import streamlit as st
 
-from analyzer import AVAILABLE_MODELS, DEFAULT_MODEL, AnalysisError, stream_analysis
+from analyzer import (
+    AVAILABLE_MODELS,
+    DEFAULT_MODEL,
+    MAX_INPUT_CHARS,
+    AnalysisError,
+    stream_analysis,
+)
 from extractor import DocumentData, ExtractionError, extract_from_bytes, extract_from_url
 from keywords import bag_of_words_text, keywords_markdown, tfidf_markdown
 from styles import get_custom_css
@@ -29,15 +35,23 @@ def _get_setting(name: str, default: str = "") -> str:
 
 
 # Cache file parsing so Streamlit reruns do not re-parse the same upload.
-@st.cache_data(show_spinner=False)
+@st.cache_data(show_spinner=False, max_entries=16, ttl=3600)
 def _load_uploaded_file(filename: str, raw_bytes: bytes) -> DocumentData:
     return extract_from_bytes(filename, raw_bytes)
 
 
 # Cache URL fetching and extraction so reruns do not re-download remote pages.
-@st.cache_data(show_spinner=False)
+@st.cache_data(show_spinner=False, max_entries=32, ttl=600)
 def _load_url(url: str) -> DocumentData:
     return extract_from_url(url)
+
+
+# Compute the keyword tables once per document instead of on every rerun.
+@st.cache_data(show_spinner=False, max_entries=32)
+def _keyword_report(text: str) -> tuple[str, str]:
+    sections = (keywords_markdown(text), tfidf_markdown(text))
+    keywords_md = "\n\n".join(section for section in sections if section)
+    return keywords_md, bag_of_words_text(text) if keywords_md else ""
 
 
 MAX_CACHED_BRIEFS = 200
@@ -79,6 +93,14 @@ def _format_stats(doc: DocumentData) -> str:
     parts.append(f"{doc.words:,} words")
     parts.append(f"~{doc.read_minutes} min read")
     return " · ".join(parts)
+
+
+# Tell the reader when only the start of a long document reaches the model.
+def _show_truncation_notice(doc: DocumentData) -> None:
+    if len(doc.text) > MAX_INPUT_CHARS:
+        st.info(
+            f"This document is long: the brief covers only the first {MAX_INPUT_CHARS:,} characters."
+        )
 
 
 # Build a clean filename for downloading the generated Markdown brief.
@@ -136,15 +158,14 @@ def _render_result(doc: DocumentData, markdown_output: str) -> None:
         f'<div class="docbrief-meta">{_format_stats(doc)}</div>',
         unsafe_allow_html=True,
     )
+    _show_truncation_notice(doc)
     st.markdown(markdown_output)
     _render_keywords_and_export(doc, markdown_output)
 
 
 # Render the keyword frequency and TF-IDF tables, download button, and source/bag-of-words toggles.
 def _render_keywords_and_export(doc: DocumentData, markdown_output: str) -> None:
-    keywords_md = "\n\n".join(
-        section for section in (keywords_markdown(doc.text), tfidf_markdown(doc.text)) if section
-    )
+    keywords_md, bag_text = _keyword_report(doc.text)
     if keywords_md:
         st.markdown(keywords_md)
     st.divider()
@@ -159,7 +180,7 @@ def _render_keywords_and_export(doc: DocumentData, markdown_output: str) -> None
     )
     if keywords_md:
         with st.expander("Bag of words"):
-            st.text(bag_of_words_text(doc.text))
+            st.text(bag_text)
     with st.expander("Extracted source text"):
         st.text(doc.text)
 
@@ -195,6 +216,7 @@ def main() -> None:
                 f'<div class="docbrief-meta">{_format_stats(doc)}</div>',
                 unsafe_allow_html=True,
             )
+            _show_truncation_notice(doc)
             key = _brief_key(doc)
             result = _cached_brief(key)
             if result is None:

@@ -1,5 +1,8 @@
 """Unit tests for the Gemini streaming document analyzer."""
 
+from pathlib import Path
+import subprocess
+import sys
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -55,7 +58,7 @@ def test_stream_analysis_yields_text_chunks():
     mock_client = MagicMock()
     mock_client.models.generate_content_stream.return_value = iter(fake_chunks)
 
-    with patch("analyzer.genai.Client", return_value=mock_client):
+    with patch("google.genai.Client", return_value=mock_client):
         chunks = list(stream_analysis(doc, api_key="test-key", model=DEFAULT_MODEL))
 
     assert chunks == ["> **TL;DR:** ", "Self-attention links tokens."]
@@ -70,7 +73,7 @@ def test_stream_analysis_wraps_rate_limit_error():
         "429 RESOURCE_EXHAUSTED: quota exceeded"
     )
 
-    with patch("analyzer.genai.Client", return_value=mock_client):
+    with patch("google.genai.Client", return_value=mock_client):
         with pytest.raises(AnalysisError, match="(?i)too many requests"):
             list(stream_analysis(doc, api_key="test-key"))
 
@@ -83,7 +86,7 @@ def test_stream_analysis_does_not_misclassify_invalid_argument_as_auth():
         "400 INVALID_ARGUMENT: bad request payload"
     )
 
-    with patch("analyzer.genai.Client", return_value=mock_client):
+    with patch("google.genai.Client", return_value=mock_client):
         with pytest.raises(AnalysisError, match="(?i)could not analyze"):
             list(stream_analysis(doc, api_key="test-key"))
 
@@ -97,7 +100,7 @@ def test_stream_analysis_falls_back_to_other_model_on_rate_limit():
         iter([SimpleNamespace(text="> **TL;DR:** From the fallback model.")]),
     ]
 
-    with patch("analyzer.genai.Client", return_value=mock_client):
+    with patch("google.genai.Client", return_value=mock_client):
         chunks = list(stream_analysis(doc, api_key="test-key", model=DEFAULT_MODEL))
 
     assert chunks == ["> **TL;DR:** From the fallback model."]
@@ -116,7 +119,7 @@ def test_stream_analysis_does_not_fall_back_on_non_retryable_error():
         "400 INVALID_ARGUMENT: bad request payload"
     )
 
-    with patch("analyzer.genai.Client", return_value=mock_client):
+    with patch("google.genai.Client", return_value=mock_client):
         with pytest.raises(AnalysisError, match="(?i)could not analyze"):
             list(stream_analysis(doc, api_key="test-key"))
 
@@ -134,8 +137,16 @@ def test_stream_analysis_does_not_fall_back_mid_stream():
     mock_client = MagicMock()
     mock_client.models.generate_content_stream.return_value = broken_stream()
 
-    with patch("analyzer.genai.Client", return_value=mock_client):
+    with patch("google.genai.Client", return_value=mock_client):
         with pytest.raises(AnalysisError, match="(?i)temporarily busy"):
             list(stream_analysis(doc, api_key="test-key"))
 
     assert mock_client.models.generate_content_stream.call_count == 1
+
+
+# Verify importing the analyzer does not load the slow Gemini SDK up front.
+def test_importing_analyzer_does_not_load_gemini_sdk():
+    code = "import sys, analyzer; sys.exit('google.genai' in sys.modules)"
+    root = Path(__file__).resolve().parent.parent
+
+    assert subprocess.run([sys.executable, "-c", code], cwd=root).returncode == 0

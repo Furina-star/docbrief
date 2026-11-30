@@ -3,9 +3,6 @@
 from collections.abc import Iterator
 import logging
 
-from google import genai
-from google.genai import types
-
 from extractor import DocumentData
 
 logger = logging.getLogger(__name__)
@@ -79,14 +76,11 @@ def stream_analysis(
             "Docbrief is not configured yet. Please try again later."
         )
 
-    client = genai.Client(
-        api_key=cleaned_key,
-        http_options=types.HttpOptions(api_version="v1beta"),
-    )
-    config = types.GenerateContentConfig(
-        system_instruction=SYSTEM_INSTRUCTION,
-        temperature=0.2,
-    )
+    # Imported on first use: the SDK takes about half a second to load.
+    from google import genai
+
+    client = genai.Client(api_key=cleaned_key, http_options={"api_version": "v1beta"})
+    config = {"system_instruction": SYSTEM_INSTRUCTION, "temperature": 0.2}
     prompt = build_prompt(doc)
     models = [model] + [m for m in AVAILABLE_MODELS if m != model]
 

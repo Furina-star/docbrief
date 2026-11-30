@@ -233,3 +233,18 @@ def test_extract_from_text():
     doc = extract_from_text("one two three")
 
     assert (doc.title, doc.words) == ("Pasted text", 3)
+
+
+# Verify a scanned PDF keeps its bytes so the model can read the page images.
+def test_extract_scanned_pdf_keeps_bytes():
+    pdf = pymupdf.open()
+    page = pdf.new_page()
+    pixels = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 20, 20))
+    pixels.clear_with(128)
+    page.insert_image(pymupdf.Rect(0, 0, 200, 200), pixmap=pixels)
+    data = pdf.tobytes()
+    pdf.close()
+
+    doc = extract_from_bytes("scan.pdf", data)
+
+    assert (doc.text, doc.pages, doc.pdf_bytes) == ("", 1, data)

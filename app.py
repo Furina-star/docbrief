@@ -103,6 +103,8 @@ def _format_stats(doc: DocumentData) -> str:
     if doc.pages is not None:
         unit = "pg" if doc.pages == 1 else "pgs"
         parts.append(f"{doc.pages} {unit}")
+    if doc.pdf_bytes is not None:
+        return " · ".join([*parts, "scanned"])
     parts.append(f"{doc.words:,} words")
     parts.append(f"~{doc.read_minutes} min read")
     return " · ".join(parts)
@@ -205,7 +207,10 @@ def _render_document(doc: DocumentData, produce_brief: Callable[[], str]) -> str
         else:
             st.caption("No keywords found.")
     with source_tab:
-        st.text(doc.text)
+        if doc.pdf_bytes is None:
+            st.text(doc.text)
+        else:
+            st.caption("Scanned PDF with no text layer. The brief is read from the page images.")
     with brief_tab:
         brief = produce_brief()
         export = f"# {doc.title}\n\n{brief}\n"
@@ -235,7 +240,7 @@ def _analyze(source: tuple, length: str, language: str) -> None:
 
     with st.spinner("Reading document..."):
         doc = _load_document(source)
-    key = _digest(doc.title, doc.text, length, language)
+    key = _digest(doc.title, doc.text, doc.pdf_bytes or b"", length, language)
 
     # Stream a new brief, or show the cached one without calling the model.
     def produce() -> str:

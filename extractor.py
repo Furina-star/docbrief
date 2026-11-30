@@ -30,6 +30,8 @@ class DocumentData:
     pages: int | None
     words: int
     read_minutes: int
+    # Set only for scanned PDFs, which have page images but no text layer.
+    pdf_bytes: bytes | None = None
 
 
 # Normalize whitespace, verify non-empty content, and compute reading stats.
@@ -62,6 +64,16 @@ def _extract_pdf(data: bytes) -> tuple[str, int]:
     except Exception as exc:
         raise ExtractionError(f"Could not read PDF file: {exc}") from exc
     return "\n\n".join(c for c in chunks if c), page_count
+
+
+# Build a PDF document, keeping the file itself when its pages are only images.
+def _pdf_document(title: str, source: str, data: bytes) -> DocumentData:
+    text, pages = _extract_pdf(data)
+    if not text.strip():
+        with pymupdf.open(stream=data, filetype="pdf") as pdf:
+            if any(page.get_images() for page in pdf):
+                return DocumentData(title, source, "", pages, 0, max(1, pages), data)
+    return _build_document(title, source, text, pages=pages)
 
 
 # Extract paragraphs and table cells from an in-memory DOCX file.
@@ -110,8 +122,7 @@ def extract_from_bytes(
         )
 
     if ext == ".pdf":
-        text, pages = _extract_pdf(data)
-        return _build_document(filename, source, text, pages=pages)
+        return _pdf_document(filename, source, data)
     if ext == ".docx":
         text = _extract_docx(data)
         return _build_document(filename, source, text)
@@ -193,8 +204,7 @@ def extract_from_url(
 
     # Detect remote binary document types before falling back to HTML or plain text.
     if "application/pdf" in content_type or path_name.lower().endswith(".pdf"):
-        text, pages = _extract_pdf(content)
-        return _build_document(path_name, url.strip(), text, pages=pages)
+        return _pdf_document(path_name, url.strip(), content)
 
     if (
         "wordprocessingml" in content_type

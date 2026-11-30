@@ -63,6 +63,16 @@ def system_instruction(length: str = "Standard", language: str = SAME_LANGUAGE) 
     return "\n\n".join([SYSTEM_INSTRUCTION, *filter(None, extras)])
 
 
+# Describe the document to the model: its text, or the file itself for scanned PDFs.
+def _document_parts(doc: DocumentData) -> list[dict]:
+    if doc.pdf_bytes is None:
+        return [{"text": build_prompt(doc)}]
+    return [
+        {"inline_data": {"mime_type": "application/pdf", "data": doc.pdf_bytes}},
+        {"text": f"Document title: {doc.title}"},
+    ]
+
+
 # Return True when an error is a temporary quota or capacity limit worth retrying elsewhere.
 def _is_retryable(message: str) -> bool:
     lower = message.lower()
@@ -107,7 +117,7 @@ def stream_analysis(
 
     client = genai.Client(api_key=cleaned_key, http_options={"api_version": "v1beta"})
     config = {"system_instruction": system_instruction(length, language), "temperature": 0.2}
-    prompt = build_prompt(doc)
+    contents = [{"role": "user", "parts": _document_parts(doc)}]
     models = [model] + [m for m in AVAILABLE_MODELS if m != model]
 
     for index, current_model in enumerate(models):
@@ -115,7 +125,7 @@ def stream_analysis(
         try:
             response = client.models.generate_content_stream(
                 model=current_model,
-                contents=prompt,
+                contents=contents,
                 config=config,
             )
             for chunk in response:

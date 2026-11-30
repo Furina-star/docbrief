@@ -161,3 +161,19 @@ def test_system_instruction_includes_length_and_language():
     assert LENGTHS["Short"] in text
     assert "Spanish" in text
     assert "## Key Terms" in text
+
+
+# Verify a scanned PDF is sent to the model as a file instead of as empty text.
+def test_stream_analysis_sends_scanned_pdf_bytes():
+    doc = DocumentData("scan.pdf", "upload", "", 1, 0, 1, pdf_bytes=b"%PDF-scan")
+    mock_client = MagicMock()
+    mock_client.models.generate_content_stream.return_value = iter([])
+
+    with patch("google.genai.Client", return_value=mock_client):
+        list(stream_analysis(doc, api_key="test-key"))
+
+    contents = mock_client.models.generate_content_stream.call_args.kwargs["contents"]
+    assert contents[0]["parts"][0]["inline_data"] == {
+        "mime_type": "application/pdf",
+        "data": b"%PDF-scan",
+    }

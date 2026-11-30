@@ -37,6 +37,11 @@ ONLY include this section if the document actually contains citations, reference
 
 Do not add conversational filler, greetings, or closing remarks."""
 
+CHAT_INSTRUCTION = """You answer questions about the provided document.
+Use only what the document says. If it does not contain the answer, say so plainly.
+Answer in the language of the question, briefly, in Markdown without images."""
+MAX_HISTORY_TURNS = 6
+
 
 class AnalysisError(Exception):
     """Raised when the Gemini API cannot complete document analysis."""
@@ -98,14 +103,8 @@ def _to_analysis_error(exc: Exception) -> AnalysisError:
     return AnalysisError("Could not analyze this document right now. Please try again.")
 
 
-# Stream Markdown analysis from Gemini, falling back to the other model when rate limited.
-def stream_analysis(
-    doc: DocumentData,
-    api_key: str,
-    model: str = DEFAULT_MODEL,
-    length: str = "Standard",
-    language: str = SAME_LANGUAGE,
-) -> Iterator[str]:
+# Stream text from Gemini, falling back to the other model when rate limited.
+def _stream(contents: list[dict], instruction: str, api_key: str, model: str) -> Iterator[str]:
     cleaned_key = api_key.strip()
     if not cleaned_key:
         raise AnalysisError(
@@ -116,8 +115,7 @@ def stream_analysis(
     from google import genai
 
     client = genai.Client(api_key=cleaned_key, http_options={"api_version": "v1beta"})
-    config = {"system_instruction": system_instruction(length, language), "temperature": 0.2}
-    contents = [{"role": "user", "parts": _document_parts(doc)}]
+    config = {"system_instruction": instruction, "temperature": 0.2}
     models = [model] + [m for m in AVAILABLE_MODELS if m != model]
 
     for index, current_model in enumerate(models):
@@ -141,3 +139,33 @@ def stream_analysis(
                 logger.warning("Falling back from %s to %s", current_model, models[index + 1])
                 continue
             raise _to_analysis_error(exc) from exc
+
+
+# Stream the structured brief for a document.
+def stream_analysis(
+    doc: DocumentData,
+    api_key: str,
+    model: str = DEFAULT_MODEL,
+    length: str = "Standard",
+    language: str = SAME_LANGUAGE,
+) -> Iterator[str]:
+    contents = [{"role": "user", "parts": _document_parts(doc)}]
+    return _stream(contents, system_instruction(length, language), api_key, model)
+
+
+# Stream an answer to a follow-up question, given the recent conversation.
+def stream_answer(
+    doc: DocumentData,
+    history: list[tuple[str, str]],
+    question: str,
+    api_key: str,
+    model: str = DEFAULT_MODEL,
+) -> Iterator[str]:
+    contents = []
+    for asked, answered in history[-MAX_HISTORY_TURNS:]:
+        contents.append({"role": "user", "parts": [{"text": asked}]})
+        contents.append({"role": "model", "parts": [{"text": answered}]})
+    contents.append({"role": "user", "parts": [{"text": question}]})
+    # The document travels with the first question so it is only sent once.
+    contents[0]["parts"] = _document_parts(doc) + contents[0]["parts"]
+    return _stream(contents, CHAT_INSTRUCTION, api_key, model)

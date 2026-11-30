@@ -118,3 +118,41 @@ def test_failed_analysis_offers_retry(calls, monkeypatch):
 
     assert not app.error
     assert calls["analysis"] == 1
+
+
+# Verify follow-up questions are answered, kept across reruns and never re-run the brief.
+def test_follow_up_question_is_answered_and_kept(calls, monkeypatch):
+    histories = []
+
+    def fake_answer(doc, history, question, **kwargs):
+        histories.append(list(history))
+        yield f"Answer to {question}"
+
+    monkeypatch.setattr(analyzer, "stream_answer", fake_answer)
+    app = _analyze_url()
+    app.chat_input[0].set_value("first?").run()
+    app.chat_input[0].set_value("second?").run()
+    app.run()
+
+    assert not app.exception
+    assert calls["analysis"] == 1
+    assert histories == [[], [("first?", "Answer to first?")]]
+    shown = [item.value for item in app.markdown]
+    assert "Answer to first?" in shown and "Answer to second?" in shown
+
+
+# Verify a new document starts a new conversation.
+def test_new_document_clears_the_conversation(calls, monkeypatch):
+    monkeypatch.setattr(analyzer, "stream_answer", lambda *a, **k: iter(["Old answer"]))
+    app = _analyze_url()
+    app.chat_input[0].set_value("first?").run()
+    app.sidebar.text_input[0].set_value("https://example.com/b").run()
+
+    assert not any(item.value == "Old answer" for item in app.markdown)
+
+
+# Verify the question box only appears once there is a document to ask about.
+def test_no_question_box_before_a_document(calls):
+    app = AppTest.from_file("../app.py", default_timeout=15).run()
+
+    assert not app.chat_input

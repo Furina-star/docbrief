@@ -18,6 +18,7 @@ from analyzer import (
     MAX_INPUT_CHARS,
     AnalysisError,
     stream_analysis,
+    stream_answer,
 )
 from extractor import (
     DocumentData,
@@ -44,7 +45,7 @@ def _get_setting(name: str, default: str = "") -> str:
 
 
 # Cache file parsing so Streamlit reruns do not re-parse the same upload.
-@st.cache_data(show_spinner=False, max_entries=16, ttl=3600)
+@st.cache_data(show_spinner=False, max_entries=8, ttl=3600)
 def _load_uploaded_file(filename: str, raw_bytes: bytes) -> DocumentData:
     return extract_from_bytes(filename, raw_bytes)
 
@@ -232,11 +233,16 @@ def _show_brief(brief: str) -> str:
     return brief
 
 
-# Parse the input, stream or reuse its brief, and remember the result for later reruns.
-def _analyze(source: tuple, length: str, language: str) -> None:
-    api_key = _get_setting("GEMINI_API_KEY")
+# Read the API key and preferred model from settings.
+def _model_settings() -> tuple[str, str]:
     configured = _get_setting("GEMINI_MODEL", DEFAULT_MODEL)
     model = configured if configured in AVAILABLE_MODELS else DEFAULT_MODEL
+    return _get_setting("GEMINI_API_KEY"), model
+
+
+# Parse the input, stream or reuse its brief, and remember the result for later reruns.
+def _analyze(source: tuple, length: str, language: str) -> None:
+    api_key, model = _model_settings()
 
     with st.spinner("Reading document..."):
         doc = _load_document(source)
@@ -259,6 +265,30 @@ def _analyze(source: tuple, length: str, language: str) -> None:
     brief = _render_document(doc, produce)
     st.session_state["doc"] = doc
     st.session_state["result"] = brief
+
+
+# Show the conversation under the tabs, with the question box pinned to the bottom.
+def _render_chat(doc: DocumentData) -> None:
+    history = st.session_state.setdefault("chat", [])
+    question = st.chat_input("Ask about this document…")
+    for asked, answered in history:
+        st.chat_message("user", avatar=":material/person:").markdown(asked)
+        st.chat_message("assistant", avatar=":material/description:").markdown(answered)
+    if not question:
+        return
+
+    st.chat_message("user", avatar=":material/person:").markdown(question)
+    api_key, model = _model_settings()
+    with st.chat_message("assistant", avatar=":material/description:"):
+        try:
+            answer = st.write_stream(
+                stream_answer(doc, history, question, api_key=api_key, model=model)
+            )
+        except AnalysisError as exc:
+            st.error(str(exc))
+            return
+    if isinstance(answer, str) and answer.strip():
+        history.append((question, answer))
 
 
 # Describe the app before anything has been analyzed.
@@ -286,7 +316,7 @@ def main() -> None:
     if source is not None:
         signature = _digest(*source, length, language)
         if signature != state.get("signature"):
-            for name in ("doc", "result", "error"):
+            for name in ("doc", "result", "error", "chat"):
                 state.pop(name, None)
             try:
                 _analyze(source, length, language)
@@ -295,6 +325,7 @@ def main() -> None:
             else:
                 # Recorded only when finished, so an interrupted run starts over.
                 state["signature"] = signature
+                _render_chat(state["doc"])
                 return
             state["signature"] = signature
             # Rerun so the error replaces any half-drawn result.
@@ -306,6 +337,7 @@ def main() -> None:
         st.button("Try again", key="retry", on_click=lambda: state.pop("signature", None))
     elif "doc" in state:
         _render_document(state["doc"], lambda: _show_brief(state["result"]))
+        _render_chat(state["doc"])
     else:
         _render_welcome()
 

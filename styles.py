@@ -183,6 +183,28 @@ hr {
     background-color: var(--surface) !important;
 }
 
+/* Question box and conversation. */
+[data-testid="stChatInput"],
+[data-testid="stChatInput"] div,
+[data-testid="stChatInput"] textarea {
+    background-color: var(--bg) !important;
+    color: var(--text) !important;
+}
+
+[data-testid="stChatInput"] > div {
+    border: 1px solid var(--border-subtle) !important;
+}
+
+[data-testid="stChatInput"] textarea::placeholder,
+[data-testid="stChatInput"] button {
+    color: var(--text-muted) !important;
+}
+
+[data-testid="stChatMessage"] {
+    background-color: var(--surface) !important;
+    color: var(--text) !important;
+}
+
 /* Loading spinner text. */
 [data-testid="stSpinner"] * {
     color: var(--text-muted) !important;
@@ -279,6 +301,17 @@ button[kind="secondary"],
     background-color: var(--surface) !important;
     border-color: var(--border-subtle) !important;
     color: var(--text) !important;
+}}
+
+/* Keep the pinned question box on the page background and in the same typeface. */
+[data-testid="stBottom"],
+[data-testid="stBottom"] > div,
+[data-testid="stBottomBlockContainer"] {{
+    background-color: var(--bg) !important;
+}}
+
+[data-testid="stChatInput"] textarea {{
+    font-family: var(--font-mono) !important;
 }}
 
 /* Keep the main reading sheet narrow and comfortable on desktop. */

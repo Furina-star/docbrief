@@ -12,8 +12,10 @@ from analyzer import (
     AVAILABLE_MODELS,
     DEFAULT_MODEL,
     LENGTHS,
+    MAX_HISTORY_TURNS,
     AnalysisError,
     build_prompt,
+    stream_answer,
     stream_analysis,
     system_instruction,
 )
@@ -177,3 +179,23 @@ def test_stream_analysis_sends_scanned_pdf_bytes():
         "mime_type": "application/pdf",
         "data": b"%PDF-scan",
     }
+
+
+# Verify a follow-up sends the document once, the recent turns, then the new question.
+def test_stream_answer_sends_document_history_and_question():
+    history = [(f"q{n}", f"a{n}") for n in range(10)]
+    mock_client = MagicMock()
+    mock_client.models.generate_content_stream.return_value = iter(
+        [SimpleNamespace(text="Position one.")]
+    )
+
+    with patch("google.genai.Client", return_value=mock_client):
+        answer = "".join(stream_answer(_sample_doc(), history, "next?", api_key="test-key"))
+
+    contents = mock_client.models.generate_content_stream.call_args.kwargs["contents"]
+    texts = [part.get("text", "") for turn in contents for part in turn["parts"]]
+    assert answer == "Position one."
+    assert [turn["role"] for turn in contents] == ["user", "model"] * MAX_HISTORY_TURNS + ["user"]
+    assert sum("Self-attention" in text for text in texts) == 1
+    assert texts[-1] == "next?"
+    assert "q3" not in texts and "q4" in texts

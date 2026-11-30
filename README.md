@@ -16,26 +16,41 @@
 </p>
 
 <p align="center">
-  Fast Python web app that reads PDFs, DOCX files, and URLs to stream a TL;DR, summary, key terms, and citations.
+  Fast Python web app that reads documents, web pages, and pasted text, streams a TL;DR, summary, key terms, and citations, and answers follow-up questions.
 </p>
 
 <p align="center">
   <strong>Live site:</strong> <a href="https://furina-docbrief.streamlit.app/">furina-docbrief.streamlit.app</a>
 </p>
 
+<p align="center">
+  <img src="docs/screenshots/brief.png" alt="Docbrief showing the TL;DR and summary of a report" width="900">
+</p>
+
 ## Overview
 
-`docbrief` takes a local file or a web link, extracts the text, and streams a structured reading brief using Google's free Gemini API tier. Citations are included only when the source document actually contains them.
+`docbrief` takes a file, a web link, or pasted text and streams a structured reading brief using Google's free Gemini API tier. You can then ask questions about the document. Citations are included only when the source document actually contains them.
 
 ## Features
 
-- **File upload & URL fetch** — supports `.pdf`, `.docx`, `.txt`, `.md`, `.csv`, remote PDF/DOCX links, and web articles.
-- **Streamed output** — renders the TL;DR, summary, key terms, and conditional citations live as Gemini generates them.
-- **Keyword frequency** — ranks the most frequent words locally (bag of words, stopwords removed) with counts and share, plus a TF-IDF ranking that surfaces distinctive terms; the full bag of words is one click away.
-- **Rate-limit friendly** — automatically falls back to `gemini-3.5-flash-lite` when `gemini-2.5-flash` is rate limited, and reuses finished briefs when the same document is analyzed again.
-- **Fast local parsing** — uses `pymupdf` for PDFs and caches parsed documents across Streamlit reruns.
-- **Exportable** — download the generated brief as a `.md` file or inspect the extracted source text.
-- **Clean & responsive UI** — sidebar + reading sheet layout styled in JetBrains Nerd Font Mono (with `JetBrains Mono` web fallback) for desktop and mobile.
+- **Three inputs**: upload `.pdf`, `.docx`, `.txt`, `.md`, or `.csv` files, enter a link to a document or web article, or paste text.
+- **No extra clicks**: analysis starts as soon as the input is in.
+- **Streamed brief**: TL;DR, summary, key terms, and conditional citations appear as Gemini writes them.
+- **Follow-up questions**: ask about the document from the box at the bottom of the page.
+- **Scanned PDFs**: PDFs without a text layer are sent to Gemini, which reads the page images.
+- **Brief options**: choose a short, standard, or detailed brief and the output language.
+- **Keyword ranking**: word frequency and TF-IDF tables computed locally, with the full bag of words one click away.
+- **Rate-limit friendly**: falls back to `gemini-3.5-flash-lite` when `gemini-2.5-flash` is busy or rate limited, and reuses finished briefs.
+- **Exportable**: download the brief as a `.md` file or inspect the extracted source text.
+- **Dark and light themes**: monochrome layout that works on desktop and mobile.
+
+## Screenshots
+
+| Start | Follow-up questions |
+|:---:|:---:|
+| ![Welcome screen](docs/screenshots/welcome.png) | ![A question answered from the document](docs/screenshots/ask.png) |
+| **Keywords** | **Light mode** |
+| ![Keyword frequency table](docs/screenshots/keywords.png) | ![Brief in light mode](docs/screenshots/light.png) |
 
 ## Quickstart
 
@@ -79,13 +94,15 @@ streamlit run app.py
 
 ```text
 docbrief/
-├── app.py                  # Streamlit UI, sidebar controls, streaming output, export
-├── extractor.py            # PDF, DOCX, TXT/MD, and URL text extraction
-├── analyzer.py             # Gemini API prompt builder and streaming client
+├── app.py                  # Streamlit UI: inputs, tabs, follow-up chat, export
+├── extractor.py            # PDF, DOCX, TXT/MD, pasted text, and safe URL fetching
+├── analyzer.py             # Gemini prompts, streaming, and model fallback
 ├── keywords.py             # Local bag-of-words, frequency ranking, and TF-IDF
-├── styles.py               # JetBrains Mono styling and mobile responsive CSS
+├── styles.py               # JetBrains Mono styling, themes, and mobile CSS
 ├── .streamlit/config.toml  # Default dark monochrome theme and upload limit
-├── tests/                  # Unit tests for extraction and analysis
+├── docs/screenshots/       # Images used in this README
+├── tests/                  # Tests for extraction, analysis, keywords, and the UI
+├── TROUBLESHOOT.md         # Common problems and fixes
 ├── requirements.txt
 ├── .env.example
 └── LICENSE
@@ -100,9 +117,10 @@ pytest -v
 
 ## Notes
 
-- The URL input only fetches public web addresses. Localhost, private network and cloud metadata addresses are refused, including through redirects.
-- Scanned image-only PDFs without an embedded text layer cannot be read without OCR and will return an error message.
-- If `gemini-2.5-flash` hits its free-tier rate limit, Docbrief automatically retries with `gemini-3.5-flash-lite` (each model has its own quota). Briefs are cached in memory, so re-analyzing the same document makes no new API call.
+- The URL input only fetches public web addresses. Localhost, private network, and cloud metadata addresses are refused, including through redirects.
+- Files and downloads are limited to 20 MB. Only the first 400,000 characters of a long document are analyzed, and the app says so when this happens.
+- Follow-up questions send the document and the last six exchanges to Gemini, so each question counts against your quota.
+- See [TROUBLESHOOT.md](TROUBLESHOOT.md) if something does not work.
 
 ## License
 

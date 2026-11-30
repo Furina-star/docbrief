@@ -2,8 +2,10 @@
 
 from dataclasses import dataclass
 import io
+import ipaddress
 from pathlib import Path
 import re
+import socket
 from urllib.parse import unquote, urlparse
 
 from bs4 import BeautifulSoup
@@ -13,6 +15,7 @@ import pymupdf
 
 SUPPORTED_EXTENSIONS = {".pdf", ".docx", ".txt", ".md", ".markdown", ".csv"}
 WORDS_PER_MINUTE = 220
+MAX_REDIRECTS = 5
 
 
 class ExtractionError(Exception):
@@ -112,6 +115,66 @@ def extract_from_bytes(
     return _build_document(filename, source, text)
 
 
+# Return True only for addresses on the public internet.
+def _is_public(address: str) -> bool:
+    ip = ipaddress.ip_address(address.split("%")[0])
+    ip = getattr(ip, "ipv4_mapped", None) or ip
+    return ip.is_global and not ip.is_multicast
+
+
+# Reject non-HTTP(S) URLs and hosts that resolve to the server or its private network.
+def _check_url(url: httpx.URL) -> None:
+    if url.scheme not in {"http", "https"} or not url.host:
+        raise ExtractionError("Enter a valid http:// or https:// URL.")
+    try:
+        records = socket.getaddrinfo(
+            url.raw_host.decode("ascii"), url.port or 80, type=socket.SOCK_STREAM
+        )
+    except (OSError, UnicodeError) as exc:
+        raise ExtractionError("Could not find that website.") from exc
+    if not all(_is_public(record[4][0]) for record in records):
+        raise ExtractionError("Only public web addresses can be fetched.")
+
+
+# Build the HTTP client; environment proxies are ignored so the peer check stays accurate.
+def _make_client(timeout: float) -> httpx.Client:
+    return httpx.Client(
+        timeout=timeout, trust_env=False, headers={"User-Agent": "docbrief/1.0"}
+    )
+
+
+# Download a public URL, checking every redirect hop and stopping at the size limit.
+def _download(url: str, timeout: float, max_bytes: int) -> tuple[str, bytes]:
+    try:
+        target = httpx.URL(url)
+        with _make_client(timeout) as client:
+            for _ in range(MAX_REDIRECTS + 1):
+                _check_url(target)
+                with client.stream("GET", target) as response:
+                    # DNS can change between the check and the connection, so verify the peer.
+                    stream = response.extensions.get("network_stream")
+                    peer = stream.get_extra_info("server_addr") if stream else None
+                    if peer and not _is_public(peer[0]):
+                        raise ExtractionError("Only public web addresses can be fetched.")
+                    if response.has_redirect_location:
+                        target = target.join(response.headers["location"])
+                        continue
+                    response.raise_for_status()
+
+                    content = bytearray()
+                    for chunk in response.iter_bytes():
+                        content += chunk
+                        if len(content) > max_bytes:
+                            raise ExtractionError(
+                                f"Remote file is too large (limit: {max_bytes // (1024 * 1024)} MB)."
+                            )
+                    content_type = response.headers.get("content-type", "").lower()
+                    return content_type, bytes(content)
+    except (httpx.HTTPError, httpx.InvalidURL) as exc:
+        raise ExtractionError(f"Failed to fetch URL: {exc}") from exc
+    raise ExtractionError("Too many redirects.")
+
+
 # Fetch an HTTP(S) URL and extract text from remote PDFs, DOCX files, or web pages.
 def extract_from_url(
     url: str, timeout: float = 15.0, max_bytes: int = 20 * 1024 * 1024
@@ -120,24 +183,7 @@ def extract_from_url(
     if parsed.scheme not in {"http", "https"} or not parsed.netloc:
         raise ExtractionError("Enter a valid http:// or https:// URL.")
 
-    try:
-        response = httpx.get(
-            url.strip(),
-            timeout=timeout,
-            follow_redirects=True,
-            headers={"User-Agent": "docbrief/1.0"},
-        )
-        response.raise_for_status()
-    except httpx.HTTPError as exc:
-        raise ExtractionError(f"Failed to fetch URL: {exc}") from exc
-
-    content = response.content
-    if len(content) > max_bytes:
-        raise ExtractionError(
-            f"Remote file is too large (limit: {max_bytes // (1024 * 1024)} MB)."
-        )
-
-    content_type = response.headers.get("content-type", "").lower()
+    content_type, content = _download(url.strip(), timeout, max_bytes)
     path_name = unquote(Path(parsed.path).name) or parsed.netloc
 
     # Detect remote binary document types before falling back to HTML or plain text.

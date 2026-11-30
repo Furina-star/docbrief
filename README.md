@@ -100,6 +100,7 @@ pytest -v
 
 ## Notes
 
+- The URL input only fetches public web addresses. Localhost, private network and cloud metadata addresses are refused, including through redirects.
 - Scanned image-only PDFs without an embedded text layer cannot be read without OCR and will return an error message.
 - If `gemini-2.5-flash` hits its free-tier rate limit, Docbrief automatically retries with `gemini-3.5-flash-lite` (each model has its own quota). Briefs are cached in memory, so re-analyzing the same document makes no new API call.
 

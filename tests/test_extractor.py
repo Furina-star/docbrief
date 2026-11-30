@@ -1,12 +1,13 @@
 """Unit tests for document and URL text extraction."""
 
 import io
-from unittest.mock import Mock, patch
 
 import docx
+import httpx
 import pymupdf
 import pytest
 
+import extractor
 from extractor import DocumentData, ExtractionError, extract_from_bytes, extract_from_url
 
 
@@ -86,22 +87,39 @@ def test_extract_url_rejects_non_http_scheme():
         extract_from_url("file:///etc/passwd")
 
 
+# Serve canned responses and fake DNS so URL tests never touch the network.
+@pytest.fixture
+def web(monkeypatch):
+    routes: dict[str, httpx.Response] = {}
+    hosts = {"example.com": "93.184.216.34", "intranet.test": "10.0.0.5"}
+    seen: list[str] = []
+
+    def handler(request):
+        seen.append(str(request.url))
+        return routes[str(request.url)]
+
+    def resolve(host, port, *args, **kwargs):
+        return [(2, 1, 6, "", (hosts.get(host, host), port))]
+
+    monkeypatch.setattr(extractor.socket, "getaddrinfo", resolve)
+    monkeypatch.setattr(
+        extractor, "_make_client",
+        lambda timeout: httpx.Client(transport=httpx.MockTransport(handler)),
+    )
+    return routes, seen
+
+
 # Verify HTML pages strip scripts and navigation while keeping main article text.
-def test_extract_url_html_strips_noise():
+def test_extract_url_html_strips_noise(web):
     html = (
         "<html><head><title>Fast Python</title><script>alert(1)</script></head>"
         "<body><nav>Home About</nav>"
         "<article><h1>Fast Python</h1><p>Keep modules small and clear.</p></article>"
         "<footer>Copyright</footer></body></html>"
-    ).encode("utf-8")
-    response = Mock()
-    response.status_code = 200
-    response.headers = {"content-type": "text/html; charset=utf-8"}
-    response.content = html
-    response.raise_for_status = Mock()
+    )
+    web[0]["https://example.com/fast-python"] = httpx.Response(200, html=html)
 
-    with patch("extractor.httpx.get", return_value=response):
-        doc = extract_from_url("https://example.com/fast-python")
+    doc = extract_from_url("https://example.com/fast-python")
 
     assert doc.title == "Fast Python"
     assert "Keep modules small and clear." in doc.text
@@ -110,16 +128,14 @@ def test_extract_url_html_strips_noise():
 
 
 # Verify URLs serving PDF content route through the PDF extractor.
-def test_extract_url_remote_pdf():
-    pdf_bytes = _make_pdf_bytes("Remote PDF content with citation [1].")
-    response = Mock()
-    response.status_code = 200
-    response.headers = {"content-type": "application/pdf"}
-    response.content = pdf_bytes
-    response.raise_for_status = Mock()
+def test_extract_url_remote_pdf(web):
+    web[0]["https://example.com/files/study.pdf"] = httpx.Response(
+        200,
+        content=_make_pdf_bytes("Remote PDF content with citation [1]."),
+        headers={"content-type": "application/pdf"},
+    )
 
-    with patch("extractor.httpx.get", return_value=response):
-        doc = extract_from_url("https://example.com/files/study.pdf")
+    doc = extract_from_url("https://example.com/files/study.pdf")
 
     assert doc.title == "study.pdf"
     assert "Remote PDF content" in doc.text
@@ -127,13 +143,86 @@ def test_extract_url_remote_pdf():
 
 
 # Verify oversized remote responses are rejected before parsing.
-def test_extract_url_oversized_raises():
-    response = Mock()
-    response.status_code = 200
-    response.headers = {"content-type": "text/plain"}
-    response.content = b"a" * 100
-    response.raise_for_status = Mock()
+def test_extract_url_oversized_raises(web):
+    web[0]["https://example.com/huge.txt"] = httpx.Response(200, content=b"a" * 100)
 
-    with patch("extractor.httpx.get", return_value=response):
-        with pytest.raises(ExtractionError, match="(?i)too large|size"):
-            extract_from_url("https://example.com/huge.txt", max_bytes=50)
+    with pytest.raises(ExtractionError, match="(?i)too large"):
+        extract_from_url("https://example.com/huge.txt", max_bytes=50)
+
+
+# Verify the download stops at the limit instead of reading the whole body first.
+def test_extract_url_stops_downloading_at_limit(web):
+    sent = []
+
+    def body():
+        for _ in range(1000):
+            sent.append(1)
+            yield b"a" * 65536
+
+    web[0]["https://example.com/endless.txt"] = httpx.Response(200, content=body())
+
+    with pytest.raises(ExtractionError, match="(?i)too large"):
+        extract_from_url("https://example.com/endless.txt", max_bytes=100_000)
+    assert len(sent) < 10
+
+
+# Verify addresses on the host or its private network are never requested.
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://127.0.0.1:8501/",
+        "http://localhost.localdomain.invalid@127.0.0.1/",
+        "http://10.0.0.5/admin",
+        "http://intranet.test/",
+        "http://169.254.169.254/latest/meta-data/",
+        "http://0.0.0.0/",
+        "http://[::1]/",
+        "http://[::ffff:127.0.0.1]/",
+        "http://100.64.0.1/",
+    ],
+)
+def test_extract_url_blocks_internal_addresses(web, url):
+    with pytest.raises(ExtractionError, match="(?i)public"):
+        extract_from_url(url)
+    assert web[1] == []
+
+
+# Verify a public page cannot redirect the fetch to an internal address.
+def test_extract_url_blocks_redirect_to_internal_address(web):
+    web[0]["https://example.com/go"] = httpx.Response(
+        302, headers={"location": "http://127.0.0.1/secret"}
+    )
+
+    with pytest.raises(ExtractionError, match="(?i)public"):
+        extract_from_url("https://example.com/go")
+    assert web[1] == ["https://example.com/go"]
+
+
+# Verify ordinary relative redirects are still followed.
+def test_extract_url_follows_public_redirect(web):
+    web[0]["https://example.com/old"] = httpx.Response(301, headers={"location": "/new.txt"})
+    web[0]["https://example.com/new.txt"] = httpx.Response(200, text="Moved here.")
+
+    assert extract_from_url("https://example.com/old").text == "Moved here."
+
+
+# Verify redirect loops end with an error.
+def test_extract_url_redirect_loop_raises(web):
+    web[0]["https://example.com/loop"] = httpx.Response(302, headers={"location": "/loop"})
+
+    with pytest.raises(ExtractionError, match="(?i)redirect"):
+        extract_from_url("https://example.com/loop")
+
+
+# Verify a host that re-resolves to an internal address after the check is rejected.
+def test_extract_url_blocks_rebound_connection(web):
+    class Stream:
+        def get_extra_info(self, name):
+            return ("127.0.0.1", 80) if name == "server_addr" else None
+
+    web[0]["http://example.com/"] = httpx.Response(
+        200, text="internal", extensions={"network_stream": Stream()}
+    )
+
+    with pytest.raises(ExtractionError, match="(?i)public"):
+        extract_from_url("http://example.com/")

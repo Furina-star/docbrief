@@ -1,5 +1,6 @@
 """Streamlit web interface for uploading or fetching documents and streaming briefs."""
 
+from collections.abc import Callable
 import hashlib
 import os
 from pathlib import Path
@@ -12,11 +13,19 @@ import streamlit as st
 from analyzer import (
     AVAILABLE_MODELS,
     DEFAULT_MODEL,
+    LANGUAGES,
+    LENGTHS,
     MAX_INPUT_CHARS,
     AnalysisError,
     stream_analysis,
 )
-from extractor import DocumentData, ExtractionError, extract_from_bytes, extract_from_url
+from extractor import (
+    DocumentData,
+    ExtractionError,
+    extract_from_bytes,
+    extract_from_text,
+    extract_from_url,
+)
 from keywords import bag_of_words_text, keywords_markdown, tfidf_markdown
 from styles import get_custom_css
 
@@ -63,9 +72,13 @@ def _brief_cache() -> tuple[dict[str, str], threading.Lock]:
     return {}, threading.Lock()
 
 
-# Build a stable cache key from the document's title and extracted text.
-def _brief_key(doc: DocumentData) -> str:
-    return hashlib.sha256(f"{doc.title}\0{doc.text}".encode("utf-8")).hexdigest()
+# Hash a sequence of strings and bytes into one stable key.
+def _digest(*parts: str | bytes) -> str:
+    digest = hashlib.sha256()
+    for part in parts:
+        data = part.encode("utf-8") if isinstance(part, str) else part
+        digest.update(len(data).to_bytes(8, "big") + data)
+    return digest.hexdigest()
 
 
 # Look up a previously generated brief for this document, if any.
@@ -110,82 +123,150 @@ def _export_filename(title: str) -> str:
     return f"{safe or 'document'}-brief.md"
 
 
-# Render the sidebar controls and return the user's current input selections.
-def _render_sidebar() -> tuple[str, object, str, bool, bool]:
+# Render the sidebar and return the chosen input (if any), brief options and theme.
+def _render_sidebar() -> tuple[tuple | None, str, str, bool]:
     with st.sidebar:
         st.markdown("### Docbrief")
         st.caption("TL;DR, summary, key terms & citations.")
 
         mode = st.radio(
             "Input source",
-            ["Upload", "URL"],
+            ["Upload", "URL", "Text"],
             horizontal=True,
             label_visibility="collapsed",
         )
 
-        uploaded_file = None
-        url_input = ""
+        source: tuple | None = None
         if mode == "Upload":
-            uploaded_file = st.file_uploader(
+            uploaded = st.file_uploader(
                 "Drop a document",
                 type=["pdf", "docx", "txt", "md", "markdown", "csv"],
                 label_visibility="collapsed",
             )
-        else:
-            url_input = st.text_input(
+            if uploaded is not None:
+                source = (mode, uploaded.name, uploaded.getvalue())
+        elif mode == "URL":
+            url = st.text_input(
                 "Document or article URL",
                 placeholder="https://example.com/document.pdf",
                 label_visibility="collapsed",
-            )
+            ).strip()
+            if url:
+                source = (mode, url)
+        else:
+            text = st.text_area(
+                "Text to analyze",
+                placeholder="Paste text here",
+                height=180,
+                label_visibility="collapsed",
+            ).strip()
+            # Clicking the button takes focus from the text box, which submits the text.
+            st.button("Analyze", type="primary", width="stretch")
+            if text:
+                source = (mode, text)
 
-        analyze_clicked = st.button("Analyze", type="primary", use_container_width=True)
-
-        current_doc: DocumentData | None = st.session_state.get("doc")
-        if current_doc is not None:
-            st.divider()
-            st.caption(_format_stats(current_doc))
+        with st.expander("Brief options"):
+            length = st.selectbox("Length", list(LENGTHS))
+            language = st.selectbox("Language", LANGUAGES)
 
         st.divider()
         light_mode = st.toggle("Light mode", value=False)
 
-    return mode, uploaded_file, url_input, analyze_clicked, light_mode
+    return source, length, language, light_mode
 
 
-# Render the reading sheet header, Markdown brief, download button, and raw text toggle.
-def _render_result(doc: DocumentData, markdown_output: str) -> None:
+# Turn the chosen sidebar input into a parsed document.
+def _load_document(source: tuple) -> DocumentData:
+    mode, *payload = source
+    if mode == "Upload":
+        return _load_uploaded_file(*payload)
+    if mode == "URL":
+        return _load_url(*payload)
+    return extract_from_text(*payload)
+
+
+# Render the header and the Brief, Keywords and Source tabs; return the brief text.
+def _render_document(doc: DocumentData, produce_brief: Callable[[], str]) -> str:
     st.markdown(f"# {doc.title}")
     st.markdown(
         f'<div class="docbrief-meta">{_format_stats(doc)}</div>',
         unsafe_allow_html=True,
     )
     _show_truncation_notice(doc)
-    st.markdown(markdown_output)
-    _render_keywords_and_export(doc, markdown_output)
-
-
-# Render the keyword frequency and TF-IDF tables, download button, and source/bag-of-words toggles.
-def _render_keywords_and_export(doc: DocumentData, markdown_output: str) -> None:
     keywords_md, bag_text = _keyword_report(doc.text)
-    if keywords_md:
-        st.markdown(keywords_md)
-    st.divider()
-    export = f"# {doc.title}\n\n{markdown_output}\n"
-    if keywords_md:
-        export += f"\n{keywords_md}\n"
-    st.download_button(
-        "Download .md",
-        data=export,
-        file_name=_export_filename(doc.title),
-        mime="text/markdown",
-    )
-    if keywords_md:
-        with st.expander("Bag of words"):
-            st.text(bag_text)
-    with st.expander("Extracted source text"):
+    brief_tab, keywords_tab, source_tab = st.tabs(["Brief", "Keywords", "Source"])
+
+    # Fill the side tabs first so they are readable while the brief streams.
+    with keywords_tab:
+        if keywords_md:
+            st.markdown(keywords_md)
+            with st.expander("Bag of words"):
+                st.text(bag_text)
+        else:
+            st.caption("No keywords found.")
+    with source_tab:
         st.text(doc.text)
+    with brief_tab:
+        brief = produce_brief()
+        export = f"# {doc.title}\n\n{brief}\n"
+        if keywords_md:
+            export += f"\n{keywords_md}\n"
+        st.download_button(
+            "Download .md",
+            data=export,
+            file_name=_export_filename(doc.title),
+            mime="text/markdown",
+            on_click="ignore",
+        )
+    return brief
 
 
-# Entry point for configuring the Streamlit page and handling analysis runs.
+# Show a stored brief and hand its text back for export.
+def _show_brief(brief: str) -> str:
+    st.markdown(brief)
+    return brief
+
+
+# Parse the input, stream or reuse its brief, and remember the result for later reruns.
+def _analyze(source: tuple, length: str, language: str) -> None:
+    api_key = _get_setting("GEMINI_API_KEY")
+    configured = _get_setting("GEMINI_MODEL", DEFAULT_MODEL)
+    model = configured if configured in AVAILABLE_MODELS else DEFAULT_MODEL
+
+    with st.spinner("Reading document..."):
+        doc = _load_document(source)
+    key = _digest(doc.title, doc.text, length, language)
+
+    # Stream a new brief, or show the cached one without calling the model.
+    def produce() -> str:
+        cached = _cached_brief(key)
+        if cached is not None:
+            return _show_brief(cached)
+        brief = st.write_stream(
+            stream_analysis(
+                doc, api_key=api_key, model=model, length=length, language=language
+            )
+        )
+        if isinstance(brief, str) and brief.strip():
+            _remember_brief(key, brief)
+        return brief
+
+    brief = _render_document(doc, produce)
+    st.session_state["doc"] = doc
+    st.session_state["result"] = brief
+
+
+# Describe the app before anything has been analyzed.
+def _render_welcome() -> None:
+    st.markdown("# Docbrief")
+    st.markdown(
+        "Drop a **PDF, DOCX, TXT, or Markdown** file, enter a **URL**, or paste **text** "
+        "in the sidebar. The brief starts right away."
+    )
+    st.caption("On mobile, tap the top-left arrow to open the sidebar.")
+
+
+# Configure the page and analyze whenever the input or the brief options change.
 def main() -> None:
     st.set_page_config(
         page_title="Docbrief",
@@ -193,57 +274,35 @@ def main() -> None:
         layout="centered",
         initial_sidebar_state="expanded",
     )
-    mode, uploaded_file, url_input, analyze_clicked, light_mode = _render_sidebar()
+    source, length, language, light_mode = _render_sidebar()
     st.markdown(get_custom_css(light_mode=light_mode), unsafe_allow_html=True)
-    api_key = _get_setting("GEMINI_API_KEY")
-    configured_model = _get_setting("GEMINI_MODEL", DEFAULT_MODEL)
-    model = configured_model if configured_model in AVAILABLE_MODELS else DEFAULT_MODEL
+    state = st.session_state
 
-    if analyze_clicked:
-        try:
-            with st.spinner("Reading document..."):
-                if mode == "Upload":
-                    if uploaded_file is None:
-                        raise ExtractionError("Upload a PDF, DOCX, TXT, or MD file first.")
-                    doc = _load_uploaded_file(uploaded_file.name, uploaded_file.getvalue())
-                else:
-                    if not url_input.strip():
-                        raise ExtractionError("Paste a URL first.")
-                    doc = _load_url(url_input.strip())
-
-            st.markdown(f"# {doc.title}")
-            st.markdown(
-                f'<div class="docbrief-meta">{_format_stats(doc)}</div>',
-                unsafe_allow_html=True,
-            )
-            _show_truncation_notice(doc)
-            key = _brief_key(doc)
-            result = _cached_brief(key)
-            if result is None:
-                result = st.write_stream(stream_analysis(doc, api_key=api_key, model=model))
-                if isinstance(result, str) and result.strip():
-                    _remember_brief(key, result)
+    if source is not None:
+        signature = _digest(*source, length, language)
+        if signature != state.get("signature"):
+            for name in ("doc", "result", "error"):
+                state.pop(name, None)
+            try:
+                _analyze(source, length, language)
+            except (ExtractionError, AnalysisError) as exc:
+                state["error"] = str(exc)
             else:
-                st.markdown(result)
-            st.session_state["doc"] = doc
-            st.session_state["result"] = result
-            _render_keywords_and_export(doc, result)
-            return
-        except (ExtractionError, AnalysisError) as exc:
-            st.error(str(exc))
-            return
+                # Recorded only when finished, so an interrupted run starts over.
+                state["signature"] = signature
+                return
+            state["signature"] = signature
+            # Rerun so the error replaces any half-drawn result.
+            st.rerun()
 
-    if "doc" in st.session_state and "result" in st.session_state:
-        _render_result(st.session_state["doc"], st.session_state["result"])
+    if "error" in state:
+        st.error(state["error"])
+        # Forgetting the signature makes the next run analyze the same input again.
+        st.button("Try again", key="retry", on_click=lambda: state.pop("signature", None))
+    elif "doc" in state:
+        _render_document(state["doc"], lambda: _show_brief(state["result"]))
     else:
-        st.markdown("# Docbrief")
-        st.markdown(
-            "Upload a **PDF, DOCX, TXT, or Markdown** file or paste a **URL** "
-            "in the sidebar to get a TL;DR, summary, key terms, and citations."
-        )
-        st.caption(
-            "On mobile, tap the top-left arrow to open the sidebar."
-        )
+        _render_welcome()
 
 
 if __name__ == "__main__":

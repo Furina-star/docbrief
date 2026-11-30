@@ -94,6 +94,11 @@ def _extract_html(data: bytes, fallback_title: str) -> tuple[str, str]:
     return title or fallback_title, "\n".join(lines)
 
 
+# Wrap text pasted by the reader as a document.
+def extract_from_text(text: str) -> DocumentData:
+    return _build_document("Pasted text", "paste", text)
+
+
 # Route uploaded file bytes to the appropriate parser by extension.
 def extract_from_bytes(
     filename: str, data: bytes, source: str = "upload"

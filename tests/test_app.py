@@ -17,10 +17,11 @@ SOURCE = "Solar panels convert sunlight. Solar farms scale solar output."
 def calls(monkeypatch):
     st.cache_data.clear()
     st.cache_resource.clear()
-    seen = {"analysis": 0, "keywords": 0}
+    seen = {"analysis": 0, "keywords": 0, "options": []}
 
     def fake_stream(doc, **kwargs):
         seen["analysis"] += 1
+        seen["options"].append((kwargs["length"], kwargs["language"]))
         yield BRIEF
 
     def fake_url(url):
@@ -43,7 +44,6 @@ def _analyze_url() -> AppTest:
     app = AppTest.from_file("../app.py", default_timeout=15).run()
     app.sidebar.radio[0].set_value("URL").run()
     app.sidebar.text_input[0].set_value("https://example.com/a").run()
-    app.sidebar.button[0].click().run()
     return app
 
 
@@ -64,3 +64,57 @@ def test_long_document_shows_truncation_notice(calls, monkeypatch):
     app = _analyze_url()
 
     assert any("first 20 characters" in item.value for item in app.info)
+
+
+# Verify a URL is analyzed as soon as it is entered and the result is split into tabs.
+def test_url_is_analyzed_without_a_button_and_shown_in_tabs(calls):
+    app = _analyze_url()
+
+    assert not app.exception
+    assert calls["analysis"] == 1
+    assert [tab.label for tab in app.tabs] == ["Brief", "Keywords", "Source"]
+
+
+# Verify pasted text is accepted as a third input.
+def test_pasted_text_is_analyzed(calls):
+    app = AppTest.from_file("../app.py", default_timeout=15).run()
+    app.sidebar.radio[0].set_value("Text").run()
+    app.sidebar.text_area[0].set_value(SOURCE).run()
+
+    assert not app.exception
+    assert calls["analysis"] == 1
+    assert any(item.value == "# Pasted text" for item in app.markdown)
+
+
+# Verify changing an option makes a new brief but unrelated reruns do not.
+def test_options_reanalyze_but_theme_toggle_does_not(calls):
+    app = _analyze_url()
+    app.sidebar.toggle[0].set_value(True).run()
+    assert calls["analysis"] == 1
+
+    app.sidebar.selectbox[0].set_value("Short").run()
+    app.sidebar.selectbox[1].set_value("Spanish").run()
+
+    assert calls["options"] == [
+        ("Standard", analyzer.SAME_LANGUAGE),
+        ("Short", analyzer.SAME_LANGUAGE),
+        ("Short", "Spanish"),
+    ]
+
+
+# Verify a failed analysis can be retried without re-entering the input.
+def test_failed_analysis_offers_retry(calls, monkeypatch):
+    working = analyzer.stream_analysis
+
+    def failing(doc, **kwargs):
+        raise analyzer.AnalysisError("Service is temporarily busy.")
+
+    monkeypatch.setattr(analyzer, "stream_analysis", failing)
+    app = _analyze_url()
+    assert app.error[0].value == "Service is temporarily busy."
+
+    monkeypatch.setattr(analyzer, "stream_analysis", working)
+    app.button(key="retry").click().run()
+
+    assert not app.error
+    assert calls["analysis"] == 1

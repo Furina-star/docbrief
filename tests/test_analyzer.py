@@ -11,9 +11,11 @@ import pytest
 from analyzer import (
     AVAILABLE_MODELS,
     DEFAULT_MODEL,
+    LENGTHS,
     AnalysisError,
     build_prompt,
     stream_analysis,
+    system_instruction,
 )
 from extractor import DocumentData
 
@@ -150,3 +152,12 @@ def test_importing_analyzer_does_not_load_gemini_sdk():
     root = Path(__file__).resolve().parent.parent
 
     assert subprocess.run([sys.executable, "-c", code], cwd=root).returncode == 0
+
+
+# Verify length and language choices reach the model instructions.
+def test_system_instruction_includes_length_and_language():
+    text = system_instruction("Short", "Spanish")
+
+    assert LENGTHS["Short"] in text
+    assert "Spanish" in text
+    assert "## Key Terms" in text

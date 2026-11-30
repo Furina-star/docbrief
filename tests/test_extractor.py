@@ -8,7 +8,7 @@ import pymupdf
 import pytest
 
 import extractor
-from extractor import DocumentData, ExtractionError, extract_from_bytes, extract_from_url
+from extractor import DocumentData, ExtractionError, extract_from_bytes, extract_from_text, extract_from_url
 
 
 # Build an in-memory PDF with optional text for testing PDF extraction.
@@ -226,3 +226,10 @@ def test_extract_url_blocks_rebound_connection(web):
 
     with pytest.raises(ExtractionError, match="(?i)public"):
         extract_from_url("http://example.com/")
+
+
+# Verify pasted text becomes a document with reading stats.
+def test_extract_from_text():
+    doc = extract_from_text("one two three")
+
+    assert (doc.title, doc.words) == ("Pasted text", 3)

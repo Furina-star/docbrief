@@ -10,6 +10,15 @@ logger = logging.getLogger(__name__)
 DEFAULT_MODEL = "gemini-2.5-flash"
 AVAILABLE_MODELS = ("gemini-2.5-flash", "gemini-3.5-flash-lite")
 MAX_INPUT_CHARS = 400_000
+LENGTHS = {
+    "Standard": "",
+    "Short": "Keep it brief: a summary of at most 120 words and at most 5 key terms.",
+    "Detailed": "Be thorough: cover every major section in the summary and list up to 15 key terms.",
+}
+SAME_LANGUAGE = "Same as document"
+LANGUAGES = (
+    SAME_LANGUAGE, "English", "Filipino", "Spanish", "French", "German", "Japanese", "Chinese",
+)
 
 SYSTEM_INSTRUCTION = """You are a sharp, concise document reader.
 Analyze the provided document and respond in clean Markdown with these exact sections in order:
@@ -41,6 +50,19 @@ def build_prompt(doc: DocumentData) -> str:
     return f"Document title: {doc.title}\n\n{body}"
 
 
+# Add the reader's length and language choices to the base instructions.
+def system_instruction(length: str = "Standard", language: str = SAME_LANGUAGE) -> str:
+    extras = [LENGTHS.get(length, "")]
+    if language == SAME_LANGUAGE:
+        extras.append("Write in the same language as the document.")
+    else:
+        extras.append(
+            f"Write the content in {language}, but keep the section headings and "
+            "the TL;DR label in English."
+        )
+    return "\n\n".join([SYSTEM_INSTRUCTION, *filter(None, extras)])
+
+
 # Return True when an error is a temporary quota or capacity limit worth retrying elsewhere.
 def _is_retryable(message: str) -> bool:
     lower = message.lower()
@@ -68,7 +90,11 @@ def _to_analysis_error(exc: Exception) -> AnalysisError:
 
 # Stream Markdown analysis from Gemini, falling back to the other model when rate limited.
 def stream_analysis(
-    doc: DocumentData, api_key: str, model: str = DEFAULT_MODEL
+    doc: DocumentData,
+    api_key: str,
+    model: str = DEFAULT_MODEL,
+    length: str = "Standard",
+    language: str = SAME_LANGUAGE,
 ) -> Iterator[str]:
     cleaned_key = api_key.strip()
     if not cleaned_key:
@@ -80,7 +106,7 @@ def stream_analysis(
     from google import genai
 
     client = genai.Client(api_key=cleaned_key, http_options={"api_version": "v1beta"})
-    config = {"system_instruction": SYSTEM_INSTRUCTION, "temperature": 0.2}
+    config = {"system_instruction": system_instruction(length, language), "temperature": 0.2}
     prompt = build_prompt(doc)
     models = [model] + [m for m in AVAILABLE_MODELS if m != model]
 

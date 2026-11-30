@@ -157,6 +157,32 @@ hr {
     color: var(--text) !important;
 }
 
+/* Tabs: dark underline under the selected tab. */
+[data-testid="stTab"] p {
+    color: var(--text) !important;
+}
+
+[data-testid="stTab"][data-selected="true"] > div:not([data-testid]) {
+    background-color: var(--accent) !important;
+}
+
+/* Dropdowns, their option lists, and the paste box. */
+[data-testid="stSelectbox"] [role="group"],
+[data-testid="stSelectbox"] input,
+[data-testid="stSelectbox"] button,
+[data-testid="stSelectboxVirtualDropdown"],
+[data-testid="stSelectboxVirtualDropdown"] [role="option"],
+[data-testid="stTextArea"] textarea,
+[data-testid="stTextArea"] [data-baseweb] {
+    background-color: var(--bg) !important;
+    border-color: var(--border-subtle) !important;
+    color: var(--text) !important;
+}
+
+[data-testid="stSelectboxVirtualDropdown"] [role="option"]:hover {
+    background-color: var(--surface) !important;
+}
+
 /* Loading spinner text. */
 [data-testid="stSpinner"] * {
     color: var(--text-muted) !important;
@@ -273,6 +299,7 @@ button[kind="secondary"],
     margin: 1.4rem 0 1.6rem 0;
     overflow: visible;
     color: var(--text);
+    opacity: 1;
 }}
 
 [data-testid="stMarkdownContainer"] blockquote::before {{
